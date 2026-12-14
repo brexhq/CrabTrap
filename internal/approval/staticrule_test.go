@@ -187,12 +187,21 @@ func TestStaticRuleBehaviourChanges(t *testing.T) {
 		{"glob host-only pattern matches /", "https://api.example.com/", "api.example.com", "glob", true},
 		{"glob /* matches an empty path", "https://api.example.com", "api.example.com/*", "glob", true},
 
-		// Changed: a port in a glob pattern is compared with the request's
-		// port, implied by its scheme when absent. These globs used to match
-		// nothing.
+		// Changed: a schemeless glob with a port is compared with the
+		// request's port, implied by its scheme when absent. These globs
+		// used to match nothing.
 		{"glob :443 matches https", "https://api.example.com/x", "api.example.com:443/*", "glob", true},
 		{"glob :443 does not match http", "http://api.example.com/x", "api.example.com:443/*", "glob", false},
 		{"glob :8443 matches :8443", "https://api.example.com:8443/x", "api.example.com:8443/*", "glob", true},
+
+		// Unchanged: a glob whose port is its own scheme's default treats the
+		// port as absent, and a glob ignores the scheme, so it matches any
+		// request on its scheme's default port.
+		{"glob https :443 matches https", "https://api.example.com/x", "https://api.example.com:443/*", "glob", true},
+		{"glob https :443 matches http", "http://api.example.com/x", "https://api.example.com:443/*", "glob", true},
+		{"glob http :80 matches https", "https://api.example.com/x", "http://api.example.com:80/*", "glob", true},
+		{"glob https :443 does not match http :443", "http://api.example.com:443/x", "https://api.example.com:443/*", "glob", false},
+		{"glob https :8443 matches only :8443", "https://api.example.com/x", "https://api.example.com:8443/*", "glob", false},
 
 		// Changed: userinfo is not part of the host, so a request with
 		// userinfo matches rules for the host it is sent to.

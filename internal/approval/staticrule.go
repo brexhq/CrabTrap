@@ -26,7 +26,7 @@ type compiledRule struct {
 	host      string         // normalised literal host; used when hostRe is nil
 	hostRe    *regexp.Regexp // glob hosts containing "*"
 	port      int            // 0 = the default port of the request's scheme
-	path      string         // decoded path+query for prefix and exact
+	path      string         // path+query for prefix and exact, as written
 	pathRe    *regexp.Regexp // glob path+query
 }
 
@@ -156,11 +156,13 @@ func compileRule(pattern, matchType string) (*compiledRule, error) {
 	c := &compiledRule{matchType: normalizeMatchType(matchType)}
 
 	rest := pattern
+	patternScheme := ""
 	if i := strings.Index(rest, "://"); i >= 0 {
+		patternScheme = strings.ToLower(rest[:i])
 		// Glob patterns match any scheme, as before; the scheme, if
-		// written, is dropped.
+		// written, only decides which port is its default below.
 		if c.matchType != "glob" {
-			c.scheme = strings.ToLower(rest[:i])
+			c.scheme = patternScheme
 		}
 		rest = rest[i+len("://"):]
 	} else if c.matchType != "glob" {
@@ -189,8 +191,11 @@ func compileRule(pattern, matchType string) (*compiledRule, error) {
 		if c.port, err = parsePort(portStr); err != nil {
 			return nil, err
 		}
-		// A scheme's own default port is the same as no port.
-		if c.scheme != "" && c.port == defaultPort(c.scheme) {
+		// A port that is the pattern scheme's own default is the same as
+		// no port: it matches the default port of the request's scheme.
+		// For a glob this keeps "https://host:443/*" matching
+		// "http://host/x", as it did before patterns were parsed.
+		if patternScheme != "" && c.port == defaultPort(patternScheme) {
 			c.port = 0
 		}
 	}
@@ -212,7 +217,10 @@ func compileRule(pattern, matchType string) (*compiledRule, error) {
 			return nil, err
 		}
 	} else {
-		c.path = decodeOnce(pathPart)
+		// Pattern literals are compared as written; only the request is
+		// percent-decoded. Decoding the pattern too would change what a
+		// stored rule such as "/%61dmin" means.
+		c.path = pathPart
 	}
 	return c, nil
 }
@@ -249,12 +257,12 @@ func globHostRegexp(host string) (*regexp.Regexp, error) {
 }
 
 // globPathRegexp compiles a glob path+query, where "*" matches any run of
-// characters including "/" and newlines. The literal parts are decoded once,
-// like the request, so a "%2A" in the pattern stays a literal "*".
+// characters including "/" and newlines. The literal parts are compared as
+// written, like prefix and exact patterns.
 func globPathRegexp(pathPart string) (*regexp.Regexp, error) {
 	parts := strings.Split(pathPart, "*")
 	for i, p := range parts {
-		parts[i] = regexp.QuoteMeta(decodeOnce(p))
+		parts[i] = regexp.QuoteMeta(p)
 	}
 	// (?s) lets ".*" match a newline, so a decoded "%0A" in the request
 	// cannot stop a rule from matching.

@@ -159,6 +159,27 @@ func TestStaticURLMatchesPercentEncoding(t *testing.T) {
 		}
 	})
 
+	t.Run("pattern literals are not decoded", func(t *testing.T) {
+		// Only the request is decoded. A pattern is compared as written, so a
+		// stored deny rule for "/%61dmin" keeps the meaning it always had: it
+		// matches a request whose path decodes once to "/%61dmin".
+		for _, c := range []struct {
+			url, pattern, matchType string
+			want                    bool
+		}{
+			{"https://example.com/%2561dmin", "https://example.com/%61dmin", "prefix", true},
+			{"https://example.com/%2561dmin", "https://example.com/%61dmin", "exact", true},
+			{"https://example.com/%2561dmin/x", "example.com/%61dmin/*", "glob", true},
+			{"https://example.com/admin", "https://example.com/%61dmin", "prefix", false},
+			{"https://example.com/admin/x", "example.com/%61dmin/*", "glob", false},
+			{"https://example.com/a%2520b", "https://example.com/a%20b", "exact", true},
+		} {
+			if got := staticDenyMatches(c.url, c.pattern, c.matchType); got != c.want {
+				t.Errorf("deny %s %q on %q = %v, want %v", c.matchType, c.pattern, c.url, got, c.want)
+			}
+		}
+	})
+
 	t.Run("staticRuleMatches uses decoded URL", func(t *testing.T) {
 		// Build a request with a percent-encoded URL; verify staticRuleMatches catches it.
 		reqURL, _ := url.Parse("https://example.com/%61dmin")
