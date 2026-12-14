@@ -233,102 +233,77 @@ func TestStaticURLMatchesDefaultPortNormalisation(t *testing.T) {
 	})
 }
 
-func TestGlobRegexpCacheBounded(t *testing.T) {
-	// Reset cache before and after the test to avoid interfering with other tests.
-	resetGlobCache()
-	t.Cleanup(resetGlobCache)
-
-	t.Run("cache stores entries", func(t *testing.T) {
-		resetGlobCache()
-		_, err := globToRegexp("*.example.com/*")
-		if err != nil {
-			t.Fatalf("globToRegexp failed: %v", err)
-		}
-		if n := globCacheLen(); n != 1 {
-			t.Errorf("expected cache len 1, got %d", n)
-		}
-	})
+func TestRuleCacheBounded(t *testing.T) {
+	resetRuleCache()
+	t.Cleanup(resetRuleCache)
 
 	t.Run("duplicate pattern does not grow cache", func(t *testing.T) {
-		resetGlobCache()
+		resetRuleCache()
 		for i := 0; i < 10; i++ {
-			_, err := globToRegexp("*.example.com/*")
-			if err != nil {
-				t.Fatalf("globToRegexp failed: %v", err)
+			if _, err := cachedRule("*.example.com/*", "glob"); err != nil {
+				t.Fatalf("cachedRule failed: %v", err)
 			}
 		}
-		if n := globCacheLen(); n != 1 {
+		if n := ruleCacheLen(); n != 1 {
 			t.Errorf("expected cache len 1 for duplicate pattern, got %d", n)
 		}
 	})
 
-	t.Run("cache is bounded at globRegexpCacheMaxSize", func(t *testing.T) {
-		resetGlobCache()
-		// Fill cache to its maximum size.
-		for i := 0; i < globRegexpCacheMaxSize; i++ {
-			pattern := fmt.Sprintf("host%d.example.com/*", i)
-			_, err := globToRegexp(pattern)
-			if err != nil {
-				t.Fatalf("globToRegexp(%q) failed: %v", pattern, err)
-			}
-		}
-		if n := globCacheLen(); n != globRegexpCacheMaxSize {
-			t.Errorf("expected cache len %d, got %d", globRegexpCacheMaxSize, n)
-		}
-
-		// One more entry should trigger eviction (clear + insert).
-		_, err := globToRegexp("overflow.example.com/*")
-		if err != nil {
-			t.Fatalf("globToRegexp(overflow) failed: %v", err)
-		}
-		if n := globCacheLen(); n != 1 {
-			t.Errorf("expected cache len 1 after eviction, got %d", n)
+	t.Run("match type is part of the key", func(t *testing.T) {
+		resetRuleCache()
+		cachedRule("https://example.com/", "prefix")
+		cachedRule("https://example.com/", "exact")
+		cachedRule("https://example.com/", "") // same as prefix
+		if n := ruleCacheLen(); n != 2 {
+			t.Errorf("expected cache len 2, got %d", n)
 		}
 	})
 
-	t.Run("cached regexp still works after eviction", func(t *testing.T) {
-		resetGlobCache()
-		// Insert a pattern, then trigger eviction, then re-insert.
-		_, err := globToRegexp("*.example.com/*")
-		if err != nil {
-			t.Fatalf("globToRegexp failed: %v", err)
+	t.Run("invalid patterns are cached too", func(t *testing.T) {
+		resetRuleCache()
+		for i := 0; i < 3; i++ {
+			if _, err := cachedRule("example.com/", "prefix"); err == nil {
+				t.Fatal("expected an error for a prefix pattern without a scheme")
+			}
 		}
-		// Fill up to trigger eviction.
-		for i := 0; i < globRegexpCacheMaxSize; i++ {
-			globToRegexp(fmt.Sprintf("filler%d.example.com/*", i))
+		if n := ruleCacheLen(); n != 1 {
+			t.Errorf("expected cache len 1, got %d", n)
 		}
-		// The original pattern should still work (re-compiled on miss).
-		re, err := globToRegexp("*.example.com/*")
-		if err != nil {
-			t.Fatalf("globToRegexp failed after eviction: %v", err)
+	})
+
+	t.Run("cache is bounded at ruleCacheMaxSize", func(t *testing.T) {
+		resetRuleCache()
+		for i := 0; i < ruleCacheMaxSize; i++ {
+			cachedRule(fmt.Sprintf("host%d.example.com/*", i), "glob")
 		}
-		if !re.MatchString("api.example.com/foo") {
-			t.Error("expected re-compiled pattern to still match")
+		if n := ruleCacheLen(); n != ruleCacheMaxSize {
+			t.Errorf("expected cache len %d, got %d", ruleCacheMaxSize, n)
+		}
+		cachedRule("overflow.example.com/*", "glob")
+		if n := ruleCacheLen(); n != 1 {
+			t.Errorf("expected cache len 1 after eviction, got %d", n)
+		}
+		if !staticURLMatches("https://api.example.com/foo", "*.example.com/*", "glob") {
+			t.Error("expected a pattern to still match after eviction")
 		}
 	})
 
 	t.Run("concurrent access is safe", func(t *testing.T) {
-		resetGlobCache()
+		resetRuleCache()
 		var wg sync.WaitGroup
 		for i := 0; i < 100; i++ {
 			wg.Add(1)
 			go func(n int) {
 				defer wg.Done()
 				pattern := fmt.Sprintf("concurrent%d.example.com/*", n)
-				re, err := globToRegexp(pattern)
-				if err != nil {
-					t.Errorf("globToRegexp(%q) failed: %v", pattern, err)
-					return
-				}
-				if re == nil {
-					t.Errorf("globToRegexp(%q) returned nil", pattern)
+				if c, err := cachedRule(pattern, "glob"); err != nil || c == nil {
+					t.Errorf("cachedRule(%q) = %v, %v", pattern, c, err)
 				}
 			}(i)
 		}
 		wg.Wait()
-		// Cache should be bounded.
-		if n := globCacheLen(); n > globRegexpCacheMaxSize {
-			t.Errorf("cache exceeded max size: got %d, max %d", n, globRegexpCacheMaxSize)
+		if n := ruleCacheLen(); n > ruleCacheMaxSize {
+			t.Errorf("cache exceeded max size: got %d, max %d", n, ruleCacheMaxSize)
 		}
 	})
 }
