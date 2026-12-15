@@ -267,7 +267,7 @@ The evaluation system replays historical `audit_log` entries through an LLM poli
 
 ### Ground-Truth Labels
 
-Audit entries can be manually labeled (e.g., `correct`, `incorrect`) to provide ground-truth annotations that go beyond the original human decision. Admins set a label via `PUT /admin/audit/{id}/label` and remove it via `DELETE /admin/audit/{id}/label`. Labels are one-per-entry and persist in the `audit_labels` table, so they are reused across all eval runs rather than being tied to a specific evaluation. Evaluation results can be filtered or scored against these labels.
+Audit entries can be manually labeled (e.g., `correct`, `incorrect`) to provide ground-truth annotations that go beyond the original human decision. Admins set a label via `PUT /admin/audit/{id}/label` and remove it via `DELETE /admin/audit/{id}/label`. Labels are one-per-entry and persist in the `audit_labels` table, so they are reused across all eval runs rather than being tied to a specific evaluation. Evaluation results can be filtered or scored against these labels. `GET /admin/evals/{id}/stats` splits the labeled disagreements by direction: `labeled_false_allows` (replay ALLOW, label DENY) and `labeled_false_denies` (replay DENY, label ALLOW).
 
 ### Worker Pool
 
