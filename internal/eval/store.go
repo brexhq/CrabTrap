@@ -29,6 +29,7 @@ type EvalRun struct {
 	Agreed       int `json:"agreed"`
 	Disagreed    int `json:"disagreed"`
 	Errored      int `json:"errored"`
+	Unscored     int `json:"unscored"` // replayed, but nothing to score against; see expectedDecisionSQL
 	Labeled      int `json:"labeled"`
 }
 
@@ -50,6 +51,7 @@ type EvalResult struct {
 	OriginalDecision string `json:"original_decision,omitempty"`
 	LabelDecision    string `json:"label_decision,omitempty"`
 	LabelNote        string `json:"label_note,omitempty"`
+	ExpectedDecision string `json:"expected_decision,omitempty"` // what the replay is scored against; empty = unscored
 }
 
 // AuditLabel is a global ground-truth label for an audit entry, independent of
@@ -79,6 +81,7 @@ type EvalApproverStats struct {
 	Agreed     int    `json:"agreed"`
 	Disagreed  int    `json:"disagreed"`
 	Errored    int    `json:"errored"`
+	Unscored   int    `json:"unscored"`
 	P50Ms      *int   `json:"p50_ms,omitempty"`
 	P95Ms      *int   `json:"p95_ms,omitempty"`
 	P99Ms      *int   `json:"p99_ms,omitempty"`
@@ -242,12 +245,34 @@ func (s *PGStore) UpdateRunStatus(id, status, errMsg string) error {
 	return nil
 }
 
+// expectedDecisionSQL is the decision a replay is scored against: the label if
+// the entry has one, otherwise the original decision normalized to ALLOW/DENY.
+// It is NULL when neither exists, because the original decision was never a
+// verdict on the request: the judge was unavailable and the fallback mode
+// answered, no judge was configured, or approval timed out or errored.
+const expectedDecisionSQL = `COALESCE(lbl.decision, CASE
+			WHEN alog.approved_by IN ('llm-fallback', 'system') THEN NULL
+			WHEN alog.decision IN ('approved', 'ALLOW') THEN 'ALLOW'
+			WHEN alog.decision IN ('denied', 'DENY')    THEN 'DENY'
+		END)`
+
+// Outcome conditions for one eval result. Every result meets exactly one of
+// these or has replay_decision = 'ERROR', so total = agreed + disagreed +
+// unscored + errored.
+const (
+	agreedSQL    = `(er.replay_decision != 'ERROR' AND er.replay_decision = ` + expectedDecisionSQL + `)`
+	disagreedSQL = `(er.replay_decision != 'ERROR' AND er.replay_decision != ` + expectedDecisionSQL + `)`
+	unscoredSQL  = `(er.replay_decision != 'ERROR' AND ` + expectedDecisionSQL + ` IS NULL)`
+)
+
 // GetRun fetches a run by ID and computes aggregate stats via SQL aggregation.
 //
 // Agreement logic:
 //   - If a label exists for the entry: agreed = replay_decision matches label.decision
 //   - If no label: agreed = replay_decision matches normalized original_decision
 //     ("approved" → "ALLOW", "denied" → "DENY")
+//   - If the original decision was not a verdict either: unscored
+//     (see expectedDecisionSQL)
 func (s *PGStore) GetRun(id string) (*EvalRun, error) {
 	ctx := context.Background()
 	var run EvalRun
@@ -269,31 +294,14 @@ func (s *PGStore) GetRun(id string) (*EvalRun, error) {
 			COUNT(*)                                                 AS total,
 			COUNT(lbl.id)                                           AS labeled,
 			COUNT(*) FILTER (WHERE er.replay_decision = 'ERROR')    AS errored,
-			COUNT(*) FILTER (WHERE
-				er.replay_decision != 'ERROR'
-				AND (
-					(lbl.decision IS NOT NULL AND er.replay_decision = lbl.decision)
-					OR (lbl.decision IS NULL AND er.replay_decision = CASE alog.decision
-						WHEN 'approved' THEN 'ALLOW'
-						WHEN 'denied'   THEN 'DENY'
-						ELSE alog.decision END)
-				)
-			) AS agreed,
-			COUNT(*) FILTER (WHERE
-				er.replay_decision != 'ERROR'
-				AND NOT (
-					(lbl.decision IS NOT NULL AND er.replay_decision = lbl.decision)
-					OR (lbl.decision IS NULL AND er.replay_decision = CASE alog.decision
-						WHEN 'approved' THEN 'ALLOW'
-						WHEN 'denied'   THEN 'DENY'
-						ELSE alog.decision END)
-				)
-			) AS disagreed
+			COUNT(*) FILTER (WHERE `+agreedSQL+`)                   AS agreed,
+			COUNT(*) FILTER (WHERE `+disagreedSQL+`)                AS disagreed,
+			COUNT(*) FILTER (WHERE `+unscoredSQL+`)                 AS unscored
 		FROM eval_results er
 		LEFT JOIN audit_log alog ON alog.id = er.entry_id
 		LEFT JOIN audit_labels lbl ON lbl.entry_id = er.entry_id
 		WHERE er.run_id = $1
-	`, id).Scan(&run.Total, &run.Labeled, &run.Errored, &run.Agreed, &run.Disagreed)
+	`, id).Scan(&run.Total, &run.Labeled, &run.Errored, &run.Agreed, &run.Disagreed, &run.Unscored)
 	if err != nil {
 		return nil, fmt.Errorf("GetRun stats: %w", err)
 	}
@@ -314,26 +322,9 @@ func (s *PGStore) ListRuns(policyID string, limit, offset int) ([]*EvalRun, erro
 			COUNT(er.id)                                              AS total,
 			COUNT(lbl.id)                                             AS labeled,
 			COUNT(er.id) FILTER (WHERE er.replay_decision = 'ERROR')  AS errored,
-			COUNT(er.id) FILTER (WHERE
-				er.replay_decision != 'ERROR'
-				AND (
-					(lbl.decision IS NOT NULL AND er.replay_decision = lbl.decision)
-					OR (lbl.decision IS NULL AND er.replay_decision = CASE alog.decision
-						WHEN 'approved' THEN 'ALLOW'
-						WHEN 'denied'   THEN 'DENY'
-						ELSE alog.decision END)
-				)
-			) AS agreed,
-			COUNT(er.id) FILTER (WHERE
-				er.replay_decision != 'ERROR'
-				AND NOT (
-					(lbl.decision IS NOT NULL AND er.replay_decision = lbl.decision)
-					OR (lbl.decision IS NULL AND er.replay_decision = CASE alog.decision
-						WHEN 'approved' THEN 'ALLOW'
-						WHEN 'denied'   THEN 'DENY'
-						ELSE alog.decision END)
-				)
-			) AS disagreed
+			COUNT(er.id) FILTER (WHERE ` + agreedSQL + `)             AS agreed,
+			COUNT(er.id) FILTER (WHERE ` + disagreedSQL + `)          AS disagreed,
+			COUNT(er.id) FILTER (WHERE ` + unscoredSQL + `)           AS unscored
 		FROM eval_runs r
 		LEFT JOIN llm_policies p ON p.id = r.policy_id
 		LEFT JOIN eval_results er ON er.run_id = r.id
@@ -367,7 +358,7 @@ func (s *PGStore) ListRuns(policyID string, limit, offset int) ([]*EvalRun, erro
 		var run EvalRun
 		if err := rows.Scan(
 			&run.ID, &run.PolicyID, &run.PolicyName, &run.Status, &run.Error, &run.CreatedAt, &run.CompletedAt, &run.TotalEntries,
-			&run.Total, &run.Labeled, &run.Errored, &run.Agreed, &run.Disagreed,
+			&run.Total, &run.Labeled, &run.Errored, &run.Agreed, &run.Disagreed, &run.Unscored,
 		); err != nil {
 			return nil, fmt.Errorf("ListRuns scan: %w", err)
 		}
@@ -411,16 +402,6 @@ func (s *PGStore) AddResult(result EvalResult) error {
 	return nil
 }
 
-// agreeInnerSQL is the agreement condition (without the ERROR guard) used in
-// both GetRun aggregation and ListResults filtering.
-const agreeInnerSQL = `(
-			(lbl.decision IS NOT NULL AND er.replay_decision = lbl.decision)
-			OR (lbl.decision IS NULL AND er.replay_decision = CASE alog.decision
-				WHEN 'approved' THEN 'ALLOW'
-				WHEN 'denied'   THEN 'DENY'
-				ELSE alog.decision END)
-		)`
-
 // ListResults returns eval results for a run filtered by filter, joined with
 // audit_log, audit_labels, and llm_responses. Returns the total filtered count
 // (via window function) alongside the page of results.
@@ -459,9 +440,9 @@ func (s *PGStore) ListResults(runID string, filter ResultFilter, limit, offset i
 	}
 	if filter.Matched != nil {
 		if *filter.Matched {
-			conds = append(conds, "er.replay_decision != 'ERROR' AND "+agreeInnerSQL)
+			conds = append(conds, agreedSQL)
 		} else {
-			conds = append(conds, "er.replay_decision != 'ERROR' AND NOT "+agreeInnerSQL)
+			conds = append(conds, disagreedSQL)
 		}
 	}
 	if filter.URL != "" {
@@ -480,6 +461,7 @@ func (s *PGStore) ListResults(runID string, filter ResultFilter, limit, offset i
 			COALESCE(alog.decision, '') AS original_decision,
 			COALESCE(lbl.decision, '')  AS label_decision,
 			COALESCE(lbl.note, '')      AS label_note,
+			COALESCE(`+expectedDecisionSQL+`, '') AS expected_decision,
 			COUNT(*) OVER()             AS total_count
 		FROM eval_results er
 		LEFT JOIN llm_responses lr   ON lr.id = er.llm_response_id
@@ -506,7 +488,7 @@ func (s *PGStore) ListResults(runID string, filter ResultFilter, limit, offset i
 			&r.ReplayDecision, &r.ApprovedBy, &r.LLMResponseID, &r.ReplayedAt,
 			&r.ReplayReason,
 			&r.Method, &r.URL, &r.OriginalDecision,
-			&r.LabelDecision, &r.LabelNote,
+			&r.LabelDecision, &r.LabelNote, &r.ExpectedDecision,
 			&totalCount,
 		); err != nil {
 			return nil, 0, fmt.Errorf("ListResults scan: %w", err)
@@ -524,7 +506,7 @@ func (s *PGStore) ListResults(runID string, filter ResultFilter, limit, offset i
 // (those with an llm_response_id); static-rule entries show nil latency.
 //
 // Three queries:
-//  1. Counts (total/agreed/disagreed/errored) per approved_by + overall via GROUPING SETS
+//  1. Counts (total/agreed/disagreed/errored/unscored) per approved_by + overall via GROUPING SETS
 //  2. Latency percentiles per approved_by + overall (LLM entries only, via JOIN llm_responses)
 //  3. Labeled counts + latency per approved_by + overall
 func (s *PGStore) GetRunStats(id string) (*EvalRunStats, error) {
@@ -540,8 +522,9 @@ func (s *PGStore) GetRunStats(id string) (*EvalRunStats, error) {
 			er.approved_by,
 			COUNT(*)                                                              AS total,
 			COUNT(*) FILTER (WHERE er.replay_decision = 'ERROR')                 AS errored,
-			COUNT(*) FILTER (WHERE er.replay_decision != 'ERROR' AND `+agreeInnerSQL+`)     AS agreed,
-			COUNT(*) FILTER (WHERE er.replay_decision != 'ERROR' AND NOT `+agreeInnerSQL+`) AS disagreed
+			COUNT(*) FILTER (WHERE `+agreedSQL+`)                                AS agreed,
+			COUNT(*) FILTER (WHERE `+disagreedSQL+`)                             AS disagreed,
+			COUNT(*) FILTER (WHERE `+unscoredSQL+`)                              AS unscored
 		FROM eval_results er
 		LEFT JOIN audit_log alog   ON alog.id       = er.entry_id
 		LEFT JOIN audit_labels lbl ON lbl.entry_id  = er.entry_id
@@ -556,7 +539,7 @@ func (s *PGStore) GetRunStats(id string) (*EvalRunStats, error) {
 	for rows.Next() {
 		var approvedBy *string
 		var row EvalApproverStats
-		if err := rows.Scan(&approvedBy, &row.Total, &row.Errored, &row.Agreed, &row.Disagreed); err != nil {
+		if err := rows.Scan(&approvedBy, &row.Total, &row.Errored, &row.Agreed, &row.Disagreed, &row.Unscored); err != nil {
 			return nil, fmt.Errorf("GetRunStats counts scan: %w", err)
 		}
 		if approvedBy == nil {

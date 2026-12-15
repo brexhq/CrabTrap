@@ -198,6 +198,7 @@ export interface EvalRun {
   agreed: number
   disagreed: number
   errored: number
+  unscored: number       // replayed, but nothing to score against
   labeled: number
 }
 
@@ -215,6 +216,7 @@ export interface EvalResult {
   original_decision?: string
   label_decision?: string
   label_note?: string
+  expected_decision?: string  // "ALLOW" | "DENY"; absent = unscored
 }
 
 export interface LLMResponse {

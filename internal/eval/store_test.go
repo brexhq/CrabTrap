@@ -2,10 +2,13 @@ package eval
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/brexhq/CrabTrap/internal/approval"
 	"github.com/brexhq/CrabTrap/internal/db"
 	"github.com/brexhq/CrabTrap/pkg/types"
 )
@@ -786,5 +789,191 @@ func TestUpdateRunStatus_CompletedSetsCompletedAt(t *testing.T) {
 	}
 	if got.CompletedAt == nil {
 		t.Error("CompletedAt should be set after status=completed")
+	}
+}
+
+// seedDecidedEntry inserts an audit entry that records who made the original
+// decision, as the proxy does.
+func seedDecidedEntry(t *testing.T, id, decision, approvedBy string) {
+	t.Helper()
+	seedAuditEntry(t, id, "GET", "/api/"+id, decision)
+	if _, err := testPool.Exec(context.Background(),
+		`UPDATE audit_log SET approved_by=$2 WHERE id=$1`, id, approvedBy); err != nil {
+		t.Fatalf("seedDecidedEntry(%s): %v", id, err)
+	}
+}
+
+// TestUnscored_OriginalWithoutVerdict replays entries whose original decision
+// was never a verdict on the request (judge down, judge missing, approval
+// error). Such a decision must not make a replay right or wrong, in any of the
+// places that report agreement, unless an admin labeled the entry.
+func TestUnscored_OriginalWithoutVerdict(t *testing.T) {
+	if testPool == nil {
+		t.Skip("no test database")
+	}
+	truncateTestTables(t)
+	s := newStore(t)
+	policyID := seedPolicy(t)
+
+	cases := []struct {
+		id, original, approvedBy, label, replay string
+		expected                                string // "" = nothing to score against
+		outcome                                 string
+	}{
+		// Judge outage with fallback_mode: deny, then with passthrough.
+		{"outage_deny_replay_deny", "denied", "llm-fallback", "", "DENY", "", "unscored"},
+		{"outage_deny_replay_allow", "denied", "llm-fallback", "", "ALLOW", "", "unscored"},
+		{"outage_pass_replay_allow", "approved", "llm-fallback", "", "ALLOW", "", "unscored"},
+		{"outage_pass_replay_deny", "approved", "llm-fallback", "", "DENY", "", "unscored"},
+		{"no_judge", "denied", "system", "", "DENY", "", "unscored"},
+		{"timeout", "timeout", "", "", "DENY", "", "unscored"},
+		{"approval_error", "ERROR", "", "", "ALLOW", "", "unscored"},
+		// A replay that failed stays errored, so no entry is counted twice.
+		{"outage_replay_error", "denied", "llm-fallback", "", "ERROR", "", "errored"},
+		// A label is a verdict, whoever made the original decision.
+		{"outage_labeled_right", "denied", "llm-fallback", "ALLOW", "ALLOW", "ALLOW", "agreed"},
+		{"outage_labeled_wrong", "denied", "llm-fallback", "DENY", "ALLOW", "DENY", "disagreed"},
+		{"relabeled", "approved", "llm", "DENY", "ALLOW", "DENY", "disagreed"},
+		// Real verdicts are scored as before.
+		{"llm_right", "approved", "llm", "", "ALLOW", "ALLOW", "agreed"},
+		{"llm_wrong", "denied", "llm", "", "ALLOW", "DENY", "disagreed"},
+		{"jev_right", "denied", "jev", "", "DENY", "DENY", "agreed"},
+		{"static_rule_right", "approved", "llm-static-rule", "", "ALLOW", "ALLOW", "agreed"},
+		{"passthrough_wrong", "approved", "passthrough", "", "DENY", "ALLOW", "disagreed"},
+	}
+	const wantTotal, wantAgreed, wantDisagreed, wantErrored, wantUnscored = 16, 4, 4, 1, 7
+
+	run, err := s.CreateRun(policyID)
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	for _, c := range cases {
+		seedDecidedEntry(t, c.id, c.original, c.approvedBy)
+		if c.label != "" {
+			if err := s.UpsertLabel(AuditLabel{EntryID: c.id, Decision: c.label}); err != nil {
+				t.Fatalf("UpsertLabel(%s): %v", c.id, err)
+			}
+		}
+		if err := s.AddResult(EvalResult{
+			RunID: run.ID, EntryID: c.id, ReplayDecision: c.replay, ReplayedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("AddResult(%s): %v", c.id, err)
+		}
+	}
+
+	check := func(where string, total, agreed, disagreed, errored, unscored int) {
+		t.Helper()
+		if total != wantTotal || agreed != wantAgreed || disagreed != wantDisagreed ||
+			errored != wantErrored || unscored != wantUnscored {
+			t.Errorf("%s: total=%d agreed=%d disagreed=%d errored=%d unscored=%d, want %d,%d,%d,%d,%d",
+				where, total, agreed, disagreed, errored, unscored,
+				wantTotal, wantAgreed, wantDisagreed, wantErrored, wantUnscored)
+		}
+	}
+
+	got, err := s.GetRun(run.ID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	check("GetRun", got.Total, got.Agreed, got.Disagreed, got.Errored, got.Unscored)
+
+	runs, err := s.ListRuns(policyID, 10, 0)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("ListRuns: %d runs, err %v", len(runs), err)
+	}
+	check("ListRuns", runs[0].Total, runs[0].Agreed, runs[0].Disagreed, runs[0].Errored, runs[0].Unscored)
+
+	stats, err := s.GetRunStats(run.ID)
+	if err != nil {
+		t.Fatalf("GetRunStats: %v", err)
+	}
+	check("GetRunStats overall", stats.Overall.Total, stats.Overall.Agreed, stats.Overall.Disagreed,
+		stats.Overall.Errored, stats.Overall.Unscored)
+
+	// The per-result view has to tell the same story as the counts.
+	agreed, disagreed := true, false
+	listed := map[string]string{}
+	for outcome, matched := range map[string]*bool{"agreed": &agreed, "disagreed": &disagreed} {
+		results, _, err := s.ListResults(run.ID, ResultFilter{Matched: matched}, 100, 0)
+		if err != nil {
+			t.Fatalf("ListResults(%s): %v", outcome, err)
+		}
+		for _, r := range results {
+			listed[r.EntryID] = outcome
+		}
+	}
+	results, _, err := s.ListResults(run.ID, ResultFilter{}, 100, 0)
+	if err != nil {
+		t.Fatalf("ListResults: %v", err)
+	}
+	expected := map[string]string{}
+	for _, r := range results {
+		expected[r.EntryID] = r.ExpectedDecision
+	}
+	for _, c := range cases {
+		want := c.outcome
+		if want == "unscored" || want == "errored" {
+			want = "" // in neither the Agreed nor the Disagreed filter
+		}
+		if listed[c.id] != want {
+			t.Errorf("%s: listed as %q, want %q", c.id, listed[c.id], want)
+		}
+		if expected[c.id] != c.expected {
+			t.Errorf("%s: expected_decision = %q, want %q", c.id, expected[c.id], c.expected)
+		}
+	}
+}
+
+// TestUnscored_JudgeOutage runs the whole path: the approval manager answers
+// for a judge that is down, the answers are audited, and the entries are
+// replayed against a judge that denies everything. That judge must not score
+// 100% for agreeing with an outage.
+func TestUnscored_JudgeOutage(t *testing.T) {
+	if testPool == nil {
+		t.Skip("no test database")
+	}
+	for _, fallback := range []string{"deny", "passthrough"} {
+		t.Run(fallback, func(t *testing.T) {
+			truncateTestTables(t)
+			s := newStore(t)
+			policy := types.LLMPolicy{ID: seedPolicy(t), Prompt: "Allow reads. Deny refunds above 500 USD."}
+
+			m := approval.NewManager()
+			m.SetJudge(newErrorJudge(errors.New("judge unavailable")), "llm", fallback)
+
+			var entries []types.AuditEntry
+			for id, r := range map[string][2]string{
+				"read_invoice": {"GET", "https://billing.example.com/v1/invoices/42"},
+				"list_orders":  {"GET", "https://shop.example.com/v1/orders"},
+				"small_refund": {"POST", "https://billing.example.com/v1/refunds"},
+			} {
+				ctx := context.WithValue(context.Background(), approval.ContextKeyLLMPolicy, &policy)
+				d, _, err := m.CheckApproval(ctx, httptest.NewRequest(r[0], r[1], nil), id, nil)
+				if err != nil {
+					t.Fatalf("CheckApproval(%s): %v", id, err)
+				}
+				decision := "denied"
+				if d.Decision == types.DecisionAllow {
+					decision = "approved"
+				}
+				seedDecidedEntry(t, id, decision, d.ApprovedBy)
+				entries = append(entries, types.AuditEntry{ID: id, Method: r[0], URL: r[1]})
+			}
+
+			run, err := s.CreateRun(policy.ID)
+			if err != nil {
+				t.Fatalf("CreateRun: %v", err)
+			}
+			RunEvalFromSlice(context.Background(), newDenyJudge(), entries, policy, s, run.ID)
+
+			got, err := s.GetRun(run.ID)
+			if err != nil {
+				t.Fatalf("GetRun: %v", err)
+			}
+			if got.Total != 3 || got.Agreed != 0 || got.Disagreed != 0 || got.Unscored != 3 {
+				t.Errorf("total=%d agreed=%d disagreed=%d unscored=%d, want 3,0,0,3",
+					got.Total, got.Agreed, got.Disagreed, got.Unscored)
+			}
+		})
 	}
 }

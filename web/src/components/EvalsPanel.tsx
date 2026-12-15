@@ -245,6 +245,7 @@ export function EvalsPanel() {
                 <th className="text-right px-4 py-3 font-medium text-gray-600">Agreed</th>
                 <th className="text-right px-4 py-3 font-medium text-gray-600">Disagreed</th>
                 <th className="text-right px-4 py-3 font-medium text-gray-600">Errored</th>
+                <th className="text-right px-4 py-3 font-medium text-gray-600">Unscored</th>
                 <th className="text-right px-4 py-3 font-medium text-gray-600">Duration</th>
                 <th className="px-4 py-3" />
               </tr>
@@ -278,6 +279,7 @@ export function EvalsPanel() {
                   <td className="px-4 py-3 text-right text-green-600 font-medium">{run.agreed}</td>
                   <td className="px-4 py-3 text-right text-red-600 font-medium">{run.disagreed}</td>
                   <td className="px-4 py-3 text-right text-gray-500">{run.errored}</td>
+                  <td className="px-4 py-3 text-right text-gray-500">{run.unscored}</td>
                   <td className="px-4 py-3 text-right text-gray-500">{duration(run)}</td>
                   <td className="px-4 py-3 text-right text-gray-400">→</td>
                 </tr>
