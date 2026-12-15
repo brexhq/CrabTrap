@@ -282,6 +282,7 @@ export interface EvalApproverStats {
   agreed: number
   disagreed: number
   errored: number
+  unscored: number
   p50_ms?: number
   p95_ms?: number
   p99_ms?: number

@@ -258,6 +258,9 @@ function AuditEntryPanel({ entryId, result }: { entryId: string; result: EvalRes
           {entry.approved_by === 'jev' && !result.label_decision && (
             <p className="text-xs text-amber-700">Decided by Jev. Agreement compares the replay against Jev's decision. Replay checks static rules first, then uses the LLM if no rule matches.</p>
           )}
+          {!result.expected_decision && (
+            <p className="text-xs text-amber-700">Not a judge decision, so the replay is not scored against it. Label the entry to score it.</p>
+          )}
           {(entry.llm_reason || origLLM?.reason) ? (
             <p className="text-xs text-gray-600 leading-relaxed">{entry.llm_reason || origLLM?.reason}</p>
           ) : (
@@ -466,9 +469,9 @@ export function EvalDetail() {
       const resp = await listEvalResults(id, PAGE, 0, filter)
       const updated = resp.results.find((r) => r.entry_id === result.entry_id)
       if (updated) {
-        refreshResult(result.entry_id, { label_decision: updated.label_decision, label_note: updated.label_note })
+        refreshResult(result.entry_id, { label_decision: updated.label_decision, label_note: updated.label_note, expected_decision: updated.expected_decision })
       } else {
-        refreshResult(result.entry_id, { label_decision: undefined, label_note: undefined })
+        refreshResult(result.entry_id, { label_decision: undefined, label_note: undefined, expected_decision: undefined })
       }
     } catch {}
     fetchRun()
@@ -491,10 +494,11 @@ export function EvalDetail() {
     ? Math.round((run.total / run.total_entries) * 100)
     : null
 
-  const nonErrored = run.total - run.errored
-  const agreePct = nonErrored > 0 ? Math.round((run.agreed / nonErrored) * 100) : 0
-  const disagreePct = nonErrored > 0 ? Math.round((run.disagreed / nonErrored) * 100) : 0
+  const scored = run.agreed + run.disagreed
+  const agreePct = scored > 0 ? Math.round((run.agreed / scored) * 100) : 0
+  const disagreePct = scored > 0 ? Math.round((run.disagreed / scored) * 100) : 0
   const errorPct = run.total > 0 ? Math.round((run.errored / run.total) * 100) : 0
+  const unscoredPct = run.total > 0 ? Math.round((run.unscored / run.total) * 100) : 0
   const labeledPct = run.total > 0 ? Math.round((run.labeled / run.total) * 100) : 0
 
   return (
@@ -557,7 +561,7 @@ export function EvalDetail() {
 
       {/* Summary card */}
       <div className="bg-white rounded-xl border border-gray-200 p-6">
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-center">
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-4 text-center">
           <div>
             <div className="text-3xl font-bold text-gray-900">
               {isRunning && run.total_entries > 0
@@ -579,6 +583,10 @@ export function EvalDetail() {
           <div>
             <div className="text-3xl font-bold text-gray-400">{run.errored}</div>
             <div className="text-xs text-gray-500 mt-0.5">Errored ({errorPct}%)</div>
+          </div>
+          <div title="Replayed, but the original decision came from the fallback or an error and the entry has no label">
+            <div className="text-3xl font-bold text-gray-400">{run.unscored}</div>
+            <div className="text-xs text-gray-500 mt-0.5">Unscored ({unscoredPct}%)</div>
           </div>
           <div>
             <div className="text-3xl font-bold text-blue-600">{run.labeled}</div>
@@ -609,6 +617,7 @@ export function EvalDetail() {
                       <th className={statsHead}>Agreed</th>
                       <th className={statsHead}>Disagreed</th>
                       <th className={statsHead}>Errored</th>
+                      <th className={statsHead}>Unscored</th>
                       <th className={statsHead}>p50</th>
                       <th className={statsHead}>p95</th>
                       <th className={statsHead}>p99</th>
@@ -622,6 +631,7 @@ export function EvalDetail() {
                         <td className={`${statsCols} text-green-700`}>{row.agreed}</td>
                         <td className={`${statsCols} text-red-600`}>{row.disagreed}</td>
                         <td className={`${statsCols} text-gray-400`}>{row.errored}</td>
+                        <td className={`${statsCols} text-gray-400`}>{row.unscored}</td>
                         <td className={`${statsCols} text-gray-600`}>{fmtLat(row.p50_ms)}</td>
                         <td className={`${statsCols} text-gray-600`}>{fmtLat(row.p95_ms)}</td>
                         <td className={`${statsCols} text-gray-600`}>{fmtLat(row.p99_ms)}</td>
@@ -633,6 +643,7 @@ export function EvalDetail() {
                       <td className={`${statsCols} text-green-700`}>{stats.overall.agreed}</td>
                       <td className={`${statsCols} text-red-600`}>{stats.overall.disagreed}</td>
                       <td className={`${statsCols} text-gray-400`}>{stats.overall.errored}</td>
+                      <td className={`${statsCols} text-gray-400`}>{stats.overall.unscored}</td>
                       <td className={`${statsCols} text-gray-600`}>{fmtLat(stats.overall.p50_ms)}</td>
                       <td className={`${statsCols} text-gray-600`}>{fmtLat(stats.overall.p95_ms)}</td>
                       <td className={`${statsCols} text-gray-600`}>{fmtLat(stats.overall.p99_ms)}</td>
@@ -784,13 +795,10 @@ export function EvalDetail() {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {results.map((r) => {
-                  const originalIsAllow = r.original_decision === 'approved'
                   const replayIsAllow = r.replay_decision === 'ALLOW'
                   const replayIsError = r.replay_decision === 'ERROR'
-                  const matched = !replayIsError && (
-                    (originalIsAllow && replayIsAllow) ||
-                    (!originalIsAllow && !replayIsAllow && !replayIsError)
-                  )
+                  const unscored = replayIsError || !r.expected_decision
+                  const matched = r.replay_decision === r.expected_decision
                   const isExpanded = expandedEntryId === r.entry_id
 
                   return (
@@ -827,7 +835,7 @@ export function EvalDetail() {
                           </div>
                         </td>
                         <td className="px-4 py-2.5 text-center">
-                          {replayIsError
+                          {unscored
                             ? <span className="text-gray-400 text-sm">—</span>
                             : matched
                               ? <span className="text-green-600 font-bold">✓</span>

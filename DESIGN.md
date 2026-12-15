@@ -263,7 +263,7 @@ The evaluation system replays historical `audit_log` entries through an LLM poli
    - `replay_decision`: the judge's decision (ALLOW / DENY / ERROR)
    - `approved_by`: how it was approved (e.g., `llm`, `llm-static-rule`)
    - The judge's reason
-4. Aggregate stats (agreed %, disagreed %, errored %) are computed on read by comparing `replay_decision` to the original audit entry's decision.
+4. Aggregate stats (agreed %, disagreed %, errored %, unscored %) are computed on read by comparing `replay_decision` to the entry's label, or to the original audit entry's decision if it has no label. An unlabeled entry is unscored when its original decision was not a verdict on the request: the judge was unavailable and the fallback mode answered (`llm-fallback`), no judge was configured (`system`), or approval timed out or errored. Unscored entries count toward the total but not toward agreed or disagreed.
 
 ### Ground-Truth Labels
 
