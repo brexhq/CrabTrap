@@ -292,6 +292,9 @@ export interface EvalLabeledStats {
   labeled: number
   labeled_agreed: number
   labeled_disagreed: number
+  labeled_false_allows: number  // replay ALLOW, label DENY
+  labeled_false_denies: number  // replay DENY, label ALLOW
+  labeled_errored: number
   p50_ms?: number
   p95_ms?: number
   p99_ms?: number

@@ -85,14 +85,19 @@ type EvalApproverStats struct {
 }
 
 // EvalLabeledStats holds counts and latency for labeled entries per approver (or overall).
+// Labeled = LabeledAgreed + LabeledDisagreed + LabeledErrored, and
+// LabeledDisagreed = LabeledFalseAllows + LabeledFalseDenies for ALLOW/DENY labels.
 type EvalLabeledStats struct {
-	ApprovedBy       string `json:"approved_by"`
-	Labeled          int    `json:"labeled"`
-	LabeledAgreed    int    `json:"labeled_agreed"`
-	LabeledDisagreed int    `json:"labeled_disagreed"`
-	P50Ms            *int   `json:"p50_ms,omitempty"`
-	P95Ms            *int   `json:"p95_ms,omitempty"`
-	P99Ms            *int   `json:"p99_ms,omitempty"`
+	ApprovedBy         string `json:"approved_by"`
+	Labeled            int    `json:"labeled"`
+	LabeledAgreed      int    `json:"labeled_agreed"`
+	LabeledDisagreed   int    `json:"labeled_disagreed"`
+	LabeledFalseAllows int    `json:"labeled_false_allows"` // replay ALLOW, label DENY
+	LabeledFalseDenies int    `json:"labeled_false_denies"` // replay DENY, label ALLOW
+	LabeledErrored     int    `json:"labeled_errored"`
+	P50Ms              *int   `json:"p50_ms,omitempty"`
+	P95Ms              *int   `json:"p95_ms,omitempty"`
+	P99Ms              *int   `json:"p99_ms,omitempty"`
 }
 
 // EvalRunStats is the response shape for GET /admin/evals/{id}/stats.
@@ -625,6 +630,9 @@ func (s *PGStore) GetRunStats(id string) (*EvalRunStats, error) {
 			COUNT(*)                                                                            AS labeled,
 			COUNT(*) FILTER (WHERE er.replay_decision != 'ERROR' AND er.replay_decision = lbl.decision)  AS labeled_agreed,
 			COUNT(*) FILTER (WHERE er.replay_decision != 'ERROR' AND er.replay_decision != lbl.decision) AS labeled_disagreed,
+			COUNT(*) FILTER (WHERE er.replay_decision = 'ALLOW' AND lbl.decision = 'DENY')              AS labeled_false_allows,
+			COUNT(*) FILTER (WHERE er.replay_decision = 'DENY' AND lbl.decision = 'ALLOW')              AS labeled_false_denies,
+			COUNT(*) FILTER (WHERE er.replay_decision = 'ERROR')                                        AS labeled_errored,
 			ROUND(percentile_cont(0.50) WITHIN GROUP (ORDER BY lr.duration_ms))::int           AS p50,
 			ROUND(percentile_cont(0.95) WITHIN GROUP (ORDER BY lr.duration_ms))::int           AS p95,
 			ROUND(percentile_cont(0.99) WITHIN GROUP (ORDER BY lr.duration_ms))::int           AS p99
@@ -643,7 +651,8 @@ func (s *PGStore) GetRunStats(id string) (*EvalRunStats, error) {
 		var approvedBy *string
 		var ls EvalLabeledStats
 		var p50, p95, p99 *int
-		if err := lblRows.Scan(&approvedBy, &ls.Labeled, &ls.LabeledAgreed, &ls.LabeledDisagreed, &p50, &p95, &p99); err != nil {
+		if err := lblRows.Scan(&approvedBy, &ls.Labeled, &ls.LabeledAgreed, &ls.LabeledDisagreed,
+			&ls.LabeledFalseAllows, &ls.LabeledFalseDenies, &ls.LabeledErrored, &p50, &p95, &p99); err != nil {
 			return nil, fmt.Errorf("GetRunStats labeled scan: %w", err)
 		}
 		ls.P50Ms, ls.P95Ms, ls.P99Ms = p50, p95, p99

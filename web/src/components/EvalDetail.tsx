@@ -659,6 +659,9 @@ export function EvalDetail() {
                         <th className={statsHead}>Labeled</th>
                         <th className={statsHead}>Agreed w/ label</th>
                         <th className={statsHead}>Disagreed w/ label</th>
+                        <th className={statsHead} title="Replay allowed a request labeled DENY">False allows</th>
+                        <th className={statsHead} title="Replay denied a request labeled ALLOW">False denies</th>
+                        <th className={statsHead}>Errored</th>
                         <th className={statsHead}>p50</th>
                         <th className={statsHead}>p95</th>
                         <th className={statsHead}>p99</th>
@@ -671,6 +674,9 @@ export function EvalDetail() {
                           <td className={statsCols}>{row.labeled}</td>
                           <td className={`${statsCols} text-green-700`}>{row.labeled_agreed}</td>
                           <td className={`${statsCols} text-red-600`}>{row.labeled_disagreed}</td>
+                          <td className={`${statsCols} text-red-600`}>{row.labeled_false_allows}</td>
+                          <td className={`${statsCols} text-red-600`}>{row.labeled_false_denies}</td>
+                          <td className={`${statsCols} text-gray-400`}>{row.labeled_errored}</td>
                           <td className={`${statsCols} text-gray-600`}>{fmtLat(row.p50_ms)}</td>
                           <td className={`${statsCols} text-gray-600`}>{fmtLat(row.p95_ms)}</td>
                           <td className={`${statsCols} text-gray-600`}>{fmtLat(row.p99_ms)}</td>
@@ -681,6 +687,9 @@ export function EvalDetail() {
                         <td className={statsCols}>{stats.labeled_overall.labeled}</td>
                         <td className={`${statsCols} text-green-700`}>{stats.labeled_overall.labeled_agreed}</td>
                         <td className={`${statsCols} text-red-600`}>{stats.labeled_overall.labeled_disagreed}</td>
+                        <td className={`${statsCols} text-red-600`}>{stats.labeled_overall.labeled_false_allows}</td>
+                        <td className={`${statsCols} text-red-600`}>{stats.labeled_overall.labeled_false_denies}</td>
+                        <td className={`${statsCols} text-gray-400`}>{stats.labeled_overall.labeled_errored}</td>
                         <td className={`${statsCols} text-gray-600`}>{fmtLat(stats.labeled_overall.p50_ms)}</td>
                         <td className={`${statsCols} text-gray-600`}>{fmtLat(stats.labeled_overall.p95_ms)}</td>
                         <td className={`${statsCols} text-gray-600`}>{fmtLat(stats.labeled_overall.p99_ms)}</td>
