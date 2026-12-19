@@ -824,6 +824,16 @@ func TestWebSocketUpgrade_SlowClient(t *testing.T) {
 	}
 }
 
+func TestIsWebSocketUpgrade_MultipleConnectionHeaders(t *testing.T) {
+	r, _ := http.NewRequest("GET", "http://example.com", nil)
+	r.Header.Add("Connection", "keep-alive")
+	r.Header.Add("Connection", "Upgrade")
+	r.Header.Set("Upgrade", "websocket")
+	if !isWebSocketUpgrade(r) {
+		t.Error("isWebSocketUpgrade() = false, want true when Upgrade is in a later Connection header line")
+	}
+}
+
 func TestIsWebSocketUpgrade(t *testing.T) {
 	tests := []struct {
 		name       string
