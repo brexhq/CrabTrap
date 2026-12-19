@@ -1926,12 +1926,13 @@ func stripHopByHopHeaders(header http.Header, isWebSocket bool) {
 
 // isWebSocketUpgrade returns true if the request is a WebSocket upgrade.
 func isWebSocketUpgrade(r *http.Request) bool {
-	connHeader := r.Header.Get("Connection")
 	hasUpgrade := false
-	for _, v := range strings.Split(connHeader, ",") {
-		if strings.EqualFold(strings.TrimSpace(v), "upgrade") {
-			hasUpgrade = true
-			break
+	// Connection may be sent as several header lines (RFC 7230 §3.2.2).
+	for _, connHeader := range r.Header.Values("Connection") {
+		for _, v := range strings.Split(connHeader, ",") {
+			if strings.EqualFold(strings.TrimSpace(v), "upgrade") {
+				hasUpgrade = true
+			}
 		}
 	}
 	if !hasUpgrade {
