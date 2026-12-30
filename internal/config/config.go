@@ -268,10 +268,10 @@ func (c *Config) applyDefaults() {
 		c.LLMJudge.Jev.DenyAbove = &v
 	}
 	if c.LLMJudge.EvalModel == "" {
-		c.LLMJudge.EvalModel = "anthropic.claude-opus-4-5-20251101-v2:0"
+		c.LLMJudge.EvalModel = "global.anthropic.claude-opus-4-5-20251101-v1:0"
 	}
 	if c.LLMJudge.FastModel == "" {
-		c.LLMJudge.FastModel = "anthropic.claude-haiku-4-5-20251001"
+		c.LLMJudge.FastModel = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 	}
 	if c.LLMJudge.ThinkingModel == "" {
 		c.LLMJudge.ThinkingModel = c.LLMJudge.EvalModel
