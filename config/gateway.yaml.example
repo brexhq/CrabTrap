@@ -47,16 +47,16 @@ database:
 llm_judge:
   enabled: true
   provider: bedrock-anthropic     # "bedrock-anthropic" | "anthropic" | "openai"
-  eval_model: anthropic.claude-opus-4-5-20251101-v2:0
-  fast_model: anthropic.claude-haiku-4-5-20251001
-  thinking_model: anthropic.claude-opus-4-5-20251101-v2:0
+  eval_model: global.anthropic.claude-opus-4-5-20251101-v1:0
+  fast_model: global.anthropic.claude-haiku-4-5-20251001-v1:0
+  thinking_model: global.anthropic.claude-opus-4-5-20251101-v1:0
   bedrock_aws_region: us-east-1     # Optional: overrides AWS_REGION env var (bedrock-anthropic only)
   timeout: 30s
   fallback_mode: deny             # deny | passthrough
 
   # --- Provider: bedrock-anthropic (default) ---
   # Uses AWS credentials from the standard chain: env vars, ~/.aws/credentials, IAM roles.
-  # Model IDs use the Bedrock format, e.g. "anthropic.claude-opus-4-5-20251101-v2:0".
+  # Model IDs use the Bedrock format, e.g. "global.anthropic.claude-opus-4-5-20251101-v1:0".
 
   # --- Provider: anthropic ---
   # Calls the Anthropic Messages API directly. Requires an API key.

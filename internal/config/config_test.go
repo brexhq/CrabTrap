@@ -353,6 +353,18 @@ llm_judge:
 	})
 }
 
+func TestDefaultBedrockModels(t *testing.T) {
+	// On-demand requests need an inference profile, which is the model ID with a prefix:
+	// https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html
+	judge := Default().LLMJudge
+	if want := "global.anthropic.claude-opus-4-5-20251101-v1:0"; judge.EvalModel != want || judge.ThinkingModel != want {
+		t.Errorf("eval_model=%q thinking_model=%q, want %q", judge.EvalModel, judge.ThinkingModel, want)
+	}
+	if want := "global.anthropic.claude-haiku-4-5-20251001-v1:0"; judge.FastModel != want {
+		t.Errorf("fast_model=%q, want %q", judge.FastModel, want)
+	}
+}
+
 func TestDefaultConfigIsValid(t *testing.T) {
 	config := Default()
 	if err := config.validate(); err != nil {
